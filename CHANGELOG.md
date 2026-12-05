@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.1
+
+### Security fix: Uninstaller
+- **An app being uninstalled could run its own commands.** The Uninstaller put the app's bundle ID, which comes from the app itself, into the script that asks it to quit. A specially crafted app could use this to run commands with MacSweep's permissions. The ID is now passed as plain data and is never run.
+- **Apps posing as Apple's are no longer listed.** An ID such as `COM.apple.…` slipped past the check that hides Apple's apps. The check now ignores upper and lower case.
+
+Everyone using v0.3.0 or earlier should update.
+
 ## v0.3.0
 
 ### New: Mac Health
