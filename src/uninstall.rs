@@ -331,6 +331,11 @@ fn belongs_to(name: &str, id: &str, all_ids: &[String]) -> bool {
             .any(|o| o.len() > id.len() && o.starts_with(id) && o.as_bytes()[id.len()] == b'.' && id_in(name, o))
 }
 
+/// macOS treats bundle IDs without regard to case: "COM.apple.finder" is Finder.
+fn is_apple_id(id: &str) -> bool {
+    id.to_ascii_lowercase().starts_with("com.apple.")
+}
+
 fn find_apps() -> Vec<AppInfo> {
     let index = library_index();
     let found = discover();
@@ -351,7 +356,7 @@ fn find_apps() -> Vec<AppInfo> {
             };
             let real = std::fs::canonicalize(&main).unwrap_or_else(|_| main.clone());
             let b = read_bundle(&main);
-            if b.id.as_deref().is_some_and(|b| b.starts_with("com.apple.")) {
+            if b.id.as_deref().is_some_and(is_apple_id) {
                 return None; // never touch Apple's apps
             }
             // A folder name like "Packet Tracer 8.2.2" has no extension to strip.
@@ -556,9 +561,15 @@ fn last_opened(app: &Path) -> String {
     }
 }
 
-fn osascript(script: &str) -> String {
+// The bundle ID comes from the app's own Info.plist, so it is passed as an
+// argument and never pasted into the script, where it could run as code.
+const IS_RUNNING: &str = "on run argv\nreturn application id (item 1 of argv) is running\nend run";
+const QUIT: &str = "on run argv\ntell application id (item 1 of argv) to quit\nend run";
+
+fn osascript(script: &str, bundle_id: &str) -> String {
     Command::new("/usr/bin/osascript")
-        .args(["-e", script])
+        // "--" stops an ID starting with "-" being read as an option.
+        .args(["-e", script, "--", bundle_id])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default()
@@ -570,11 +581,10 @@ fn uninstall(apps: Vec<AppInfo>) -> (usize, u64, Option<String>) {
     let mut still_running = Vec::new();
     'apps: for a in &apps {
         for bid in &a.members {
-            let running = format!("application id \"{bid}\" is running");
-            if osascript(&running) == "true" {
-                osascript(&format!("tell application id \"{bid}\" to quit"));
+            if osascript(IS_RUNNING, bid) == "true" {
+                osascript(QUIT, bid);
                 std::thread::sleep(std::time::Duration::from_millis(1500));
-                if osascript(&running) == "true" {
+                if osascript(IS_RUNNING, bid) == "true" {
                     still_running.push(a.name.clone());
                     continue 'apps;
                 }
@@ -1138,6 +1148,27 @@ mod tests {
         let a = dir.join(format!("{name}.app/Contents/MacOS"));
         fs::create_dir_all(&a).unwrap();
         fs::write(a.join("bin"), vec![0u8; bytes]).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bundle_id_is_never_run_as_script() {
+        let evil = "com.apple.finder\" is running\nreturn \"INJECTED\"\n--";
+        assert_ne!(osascript(IS_RUNNING, evil), "INJECTED");
+        assert_eq!(
+            osascript("on run argv\nreturn item 1 of argv\nend run", "-ereturn 1"),
+            "-ereturn 1"
+        );
+        // The script itself works: a real ID gets a yes or no.
+        let real = osascript(IS_RUNNING, "com.apple.finder");
+        assert!(real == "true" || real == "false", "{real:?}");
+    }
+
+    #[test]
+    fn apple_apps_are_recognised_in_any_case() {
+        assert!(is_apple_id("com.apple.finder"));
+        assert!(is_apple_id("COM.Apple.finder"));
+        assert!(!is_apple_id("com.example.app"));
     }
 
     #[test]
